@@ -109,11 +109,20 @@ streamlit run pipeline_web_final.py
 The app uses `DBN-GZ.xdsl` by default. Each time slice represents two years in
 the current implementation.
 
-## Notes For Reproducibility
+## Model Inputs And Assessment
 
+- X15 uses **Adequate protection** (potential ≤ −0.85 V) and
+  **Inadequate protection** (> −0.85 V).
+- TSW detection uses the unrounded dominance margin
+  `D(t) = P(Moderate) - max(P(Low), P(High))`, with `D(t) >= 0`.
+  Every contiguous run is returned, including ties and single time slices.
+  Probability CSVs include the margin and membership flag. Scenario charts
+  show all runs; multiple runs are not reduced to one scalar onset shift.
+  Single slices are plotted as points/lines rather than invented durations.
+  Boundaries are sampled years (two-year resolution), not interpolated crossings;
+  no qualifying slice does not exclude a shorter window between slices.
+  Horizon-touching windows are truncated by observation: their true onset/end
+  outside the horizon is unknown.
 - The web application performs DBN inference locally through PySMILE.
-- The Transitional Susceptibility Window (TSW) is identified as the interval in
-  which the Moderate corrosion-depth probability is greater than or equal to
-  both Low and High probabilities.
 - Scenario analysis follows a one-factor-at-a-time design: one selected factor
   is varied while the remaining input evidence is held fixed.

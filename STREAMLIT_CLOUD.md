@@ -21,6 +21,7 @@ repository root should contain:
 
 - `pipeline_web_final.py`
 - `pipeline_dbn_service.py`
+- `pipeline_assessment.py` (input-state handling and TSW calculations)
 - `DBN-GZ.xdsl`
 - `requirements.txt`
 - `.streamlit/config.toml`
@@ -74,6 +75,16 @@ After deployment, Streamlit provides a public URL similar to:
 ```text
 https://your-project.streamlit.app
 ```
+
+## App Maintenance
+
+The current repository homepage points to:
+https://webupec-twpzvl2gedsqmazujubkcn.streamlit.app/
+
+Push the updated files to the branch configured in Streamlit Cloud (normally
+`main`). Include all application modules listed above. Keep working license
+secrets in the hosting platform's Secrets settings. If the running app does not refresh, inspect its build logs
+and use **Reboot app** from its management menu.
 
 ## If Deployment Fails
 

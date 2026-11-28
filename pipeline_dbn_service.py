@@ -14,6 +14,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Dict
 
+from pipeline_assessment import model_state_id
+
 
 def _load_pysmile():
     """Import PySMILE, using the bundled Linux binary when needed."""
@@ -97,7 +99,7 @@ class PipelineCorrosionDBN:
         invalid_conditions = []
         for node_id, state in conditions.items():
             try:
-                self.net.set_evidence(node_id, state)
+                self.net.set_evidence(node_id, model_state_id(node_id, state))
             except Exception as exc:
                 invalid_conditions.append(f"{node_id}={state} ({exc})")
 

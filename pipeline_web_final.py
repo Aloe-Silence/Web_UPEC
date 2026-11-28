@@ -15,6 +15,9 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from pipeline_dbn_service import PipelineCorrosionDBN
+from pipeline_assessment import (
+    dominance_margin, identify_tsw_periods, input_state_label, model_state_id,
+)
 
 
 MODEL_PATH = Path(__file__).with_name("DBN-GZ.xdsl")
@@ -47,9 +50,7 @@ NODE_LABELS = {
     "X20": "Flooding risk",
 }
 
-# The original GeNIe model uses a different internal ordering for X1-X9 than
-# the paper. Keep the public interface aligned with the paper while preserving
-# the original XDSL probability tables and dynamic inference behavior.
+# Map input-factor identifiers to the corresponding GeNIe model nodes.
 MODEL_INPUT_NODE_IDS = {
     "X1": "X6",   # pH value
     "X2": "X9",   # Soil resistivity
@@ -88,7 +89,7 @@ DEFAULT_STATES = {
     "X12": "Low",
     "X13": "Present",
     "X14": "Low",
-    "X15": "High",
+    "X15": "Inadequate protection",
     "X16": "Low",
     "X17": "Occurrence",
     "X18": "Nonoccurrence",
@@ -943,7 +944,8 @@ def get_model_states(model, node_id):
 
 
 def get_input_states(model, paper_node_id):
-    return get_model_states(model, MODEL_INPUT_NODE_IDS[paper_node_id])
+    return [input_state_label(paper_node_id, state) for state in
+            get_model_states(model, MODEL_INPUT_NODE_IDS[paper_node_id])]
 
 
 def validate_model_contract(model):
@@ -998,7 +1000,7 @@ def run_prediction(
         model.net.set_slice_count(future_steps)
         model.net.clear_all_evidence()
         model_conditions = {
-            MODEL_INPUT_NODE_IDS.get(node_id, node_id): state
+            MODEL_INPUT_NODE_IDS.get(node_id, node_id): model_state_id(node_id, state)
             for node_id, state in conditions.items()
         }
         model.set_current_conditions(model_conditions)
@@ -1024,33 +1026,12 @@ def run_prediction(
                     "High": probabilities["High"],
                 }
             )
-        return pd.DataFrame(records)
+        frame = pd.DataFrame(records)
+        frame["Dominance margin D(t)"] = dominance_margin(frame)
+        frame["Within TSW"] = frame["Dominance margin D(t)"].ge(0)
+        return frame
     finally:
         model.net.clear_all_evidence()
-
-
-def identify_tsw_periods(frame):
-    """Find contiguous periods where Moderate is the dominant risk state."""
-    dominant = frame["Moderate"].ge(frame[["Low", "High"]].max(axis=1))
-    positions = [index for index, value in enumerate(dominant) if value]
-    if not positions:
-        return []
-
-    runs = [[positions[0]]]
-    for position in positions[1:]:
-        if position == runs[-1][-1] + 1:
-            runs[-1].append(position)
-        else:
-            runs.append([position])
-
-    return [
-        {
-            "start": int(frame.iloc[run[0]]["Year"]),
-            "end": int(frame.iloc[run[-1]]["Year"]),
-            "points": len(run),
-        }
-        for run in runs
-    ]
 
 
 def format_tsw(periods):
@@ -1126,8 +1107,11 @@ def add_tsw_bands(fig, periods, row=None, col=None, annotate=True):
         start = period["start"]
         end = period["end"]
         if start == end:
-            start -= TIME_STEP_YEARS * 0.35
-            end += TIME_STEP_YEARS * 0.35
+            kwargs = {"x": start, "line_color": "#B78B35", "line_dash": "dot"}
+            if row is not None and col is not None:
+                kwargs.update({"row": row, "col": col})
+            fig.add_vline(**kwargs)
+            continue
 
         kwargs = {
             "x0": start,
@@ -1279,22 +1263,31 @@ def scenario_tsw_bar_figure(results, selected_node, baseline_state):
     colors = []
     first_year = min(int(frame.iloc[0]["Year"]) for frame in results.values())
     final_year = max(int(frame.iloc[-1]["Year"]) for frame in results.values())
+    single_points = []
+    missing_labels = []
 
     for scenario_state, frame in results.items():
-        period = primary_tsw(identify_tsw_periods(frame))
-        labels.append(
+        periods = identify_tsw_periods(frame)
+        label = (
             f"{scenario_state} (Baseline)"
             if scenario_state == baseline_state
             else scenario_state
         )
-        colors.append("#174A6E" if scenario_state == baseline_state else "#86A9BF")
-        if period is None:
+        color = "#174A6E" if scenario_state == baseline_state else "#86A9BF"
+        if not periods:
+            labels.append(label)
+            colors.append(color)
             starts.append(first_year)
-            widths.append(0.01)
+            widths.append(0)
             text.append("Not identified")
-        else:
+            missing_labels.append(label)
+        for period in periods:
+            labels.append(label)
+            colors.append(color)
             starts.append(period["start"])
-            widths.append(max(period["end"] - period["start"], 0.35))
+            widths.append(period["end"] - period["start"])
+            if period["start"] == period["end"]:
+                single_points.append((label, period["start"], color))
             text.append(
                 str(period["start"])
                 if period["start"] == period["end"]
@@ -1314,6 +1307,18 @@ def scenario_tsw_bar_figure(results, selected_node, baseline_state):
             hovertemplate="%{y}<br>TSW: %{text}<extra></extra>",
         )
     )
+    for label, year, color in single_points:
+        fig.add_trace(go.Scatter(
+            x=[year], y=[label], mode="markers+text", text=[str(year)],
+            textposition="top center", marker={"color": color, "size": 10},
+            showlegend=False, hovertemplate="%{y}<br>TSW: %{x} (one slice)<extra></extra>",
+        ))
+    if missing_labels:
+        fig.add_trace(go.Scatter(
+            x=[first_year] * len(missing_labels), y=missing_labels, mode="text",
+            text=["Not identified"] * len(missing_labels), textposition="middle right",
+            showlegend=False, hoverinfo="skip",
+        ))
     fig.update_layout(
         title={
             "text": (
@@ -1323,6 +1328,7 @@ def scenario_tsw_bar_figure(results, selected_node, baseline_state):
             "x": 0,
         },
         showlegend=False,
+        barmode="overlay",
     )
     academic_layout(
         fig,
@@ -1339,7 +1345,7 @@ def scenario_tsw_bar_figure(results, selected_node, baseline_state):
     fig.update_yaxes(
         title_text="",
         categoryorder="array",
-        categoryarray=labels[::-1],
+        categoryarray=list(dict.fromkeys(labels))[::-1],
     )
     return fig
 
@@ -1457,6 +1463,10 @@ def probability_table(frame):
 
 
 def describe_tsw_change(periods, baseline_periods):
+    if len(periods) > 1 or len(baseline_periods) > 1:
+        return (f"Identified intervals: {format_tsw(periods)}; baseline: "
+                f"{format_tsw(baseline_periods)}. Multiple intervals are reported "
+                "separately; a single onset shift is not assigned.")
     period = primary_tsw(periods)
     baseline = primary_tsw(baseline_periods)
 
@@ -1508,6 +1518,8 @@ def describe_tsw_change(periods, baseline_periods):
 
 
 def format_onset_shift(periods, baseline_periods):
+    if len(periods) > 1 or len(baseline_periods) > 1:
+        return "N/A (multiple intervals)"
     period = primary_tsw(periods)
     baseline = primary_tsw(baseline_periods)
     if period is None or baseline is None:
@@ -1631,6 +1643,9 @@ def render_input_workspace(model, model_slices):
                                 states,
                                 index=default_index,
                                 key=f"baseline_{node_id}",
+                                help=("Adequate protection at potential "
+                                      "≤ −0.85 V; inadequate protection at > −0.85 V."
+                                      if node_id == "X15" else None),
                             )
 
         st.caption(
@@ -1914,7 +1929,7 @@ def dashboard_home_html(model_nodes, model_slices):
             <div class="dashboard-title">Choose an analysis module</div>
             <div class="dashboard-lead">
                 Enter a focused workspace for dynamic risk prediction or controlled scenario
-                comparison. Both workspaces use the same validated DBN baseline.
+                comparison. Both workspaces use the same DBN baseline.
             </div>
         </div>
         <div class="dashboard-grid">
@@ -2016,6 +2031,14 @@ if active_view == "home":
     st.stop()
 
 st.markdown(back_to_dashboard_html(), unsafe_allow_html=True)
+st.caption(
+    "TSW: D(t) = P(Moderate) − max{P(Low), P(High)} ≥ 0, using unrounded "
+    "probabilities. All consecutive runs are reported, including ties and single "
+    "time slices. Resolution: 2 years; no crossing-time interpolation is used. "
+    "Not identified means no qualifying sampled slice, not proof of absence "
+    "between slices. A boundary at the horizon does not establish the actual "
+    "onset or end outside it."
+)
 
 if active_view == "baseline":
     st.markdown(
