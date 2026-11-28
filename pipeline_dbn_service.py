@@ -37,52 +37,61 @@ def _load_pysmile():
 pysmile = _load_pysmile()
 
 
-_LICENSE_LOCK = Lock()
+# The native engine outlives service-module reloads and Streamlit sessions.
+_LICENSE_LOCK = vars(pysmile).setdefault("_upec_license_lock", Lock())
 _LICENSE_INITIALIZED = False
 
 
 def _initialize_pysmile_license():
-    """Initialize PySMILE from environment variables or a local license file."""
+    """Initialize the process-wide license once, including after module reloads."""
     global _LICENSE_INITIALIZED
     with _LICENSE_LOCK:
-        if _LICENSE_INITIALIZED:
+        if _LICENSE_INITIALIZED or getattr(pysmile, "_upec_license_initialized", False):
             return
-
-        license_b64 = os.getenv("PYSMILE_LICENSE_B64")
-        license_text = os.getenv("PYSMILE_LICENSE")
-        license_key_text = os.getenv("PYSMILE_LICENSE_KEY")
-        license_key = (
-            [int(value) for value in license_key_text.split(",") if value.strip()]
-            if license_key_text
-            else None
-        )
-        if license_b64:
-            if license_key:
-                pysmile.License(base64.b64decode(license_b64), license_key)
-            else:
-                pysmile.License(base64.b64decode(license_b64))
-            _LICENSE_INITIALIZED = True
-            return
-        if license_text:
-            if license_key:
-                pysmile.License(license_text.encode("utf-8"), license_key)
-            else:
-                pysmile.License(license_text.encode("utf-8"))
-            _LICENSE_INITIALIZED = True
-            return
-
         try:
-            from pysmile_license import apply_pysmile_license
-        except ImportError as exc:
-            raise RuntimeError(
-                "PySMILE license is not configured. Set PYSMILE_LICENSE_B64 "
-                "and PYSMILE_LICENSE_KEY, or set PYSMILE_LICENSE, or copy "
-                "pysmile_license.example.py to pysmile_license.py and add "
-                "your own BayesFusion license."
-            ) from exc
-
-        apply_pysmile_license(pysmile)
+            _configure_pysmile_license()
+        except Exception as exc:
+            # Another importer may already have initialized the native engine.
+            # Do not hide expired, invalid, missing, or malformed license errors.
+            if str(exc).strip().rstrip(".").casefold() != "license already initialized":
+                raise
+        pysmile._upec_license_initialized = True
         _LICENSE_INITIALIZED = True
+
+
+def _configure_pysmile_license():
+    """Apply the configured license without storing credentials in the model."""
+    license_b64 = os.getenv("PYSMILE_LICENSE_B64")
+    license_text = os.getenv("PYSMILE_LICENSE")
+    license_key_text = os.getenv("PYSMILE_LICENSE_KEY")
+    license_key = (
+        [int(value) for value in license_key_text.split(",") if value.strip()]
+        if license_key_text
+        else None
+    )
+    if license_b64:
+        if license_key:
+            pysmile.License(base64.b64decode(license_b64), license_key)
+        else:
+            pysmile.License(base64.b64decode(license_b64))
+        return
+    if license_text:
+        if license_key:
+            pysmile.License(license_text.encode("utf-8"), license_key)
+        else:
+            pysmile.License(license_text.encode("utf-8"))
+        return
+
+    try:
+        from pysmile_license import apply_pysmile_license
+    except ImportError as exc:
+        raise RuntimeError(
+            "PySMILE license is not configured. Set PYSMILE_LICENSE_B64 "
+            "and PYSMILE_LICENSE_KEY, or set PYSMILE_LICENSE, or copy "
+            "pysmile_license.example.py to pysmile_license.py and add "
+            "your own BayesFusion license."
+        ) from exc
+    apply_pysmile_license(pysmile)
 
 
 class PipelineCorrosionDBN:
